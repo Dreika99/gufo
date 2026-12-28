@@ -5,6 +5,9 @@
 #include <gufo/ext/text.hpp>
 
 #include "forward.hpp"
+#ifdef GIGACHAT4_HIP
+#include "hip_runner.hpp"
+#endif
 #include "gcml.hpp"
 #include "tokenizer.hpp"
 #include "validate.hpp"
@@ -84,7 +87,11 @@ struct Cold final : cache::Adapter {
 };
 struct State final : ext::TextRunnerState {
   Slot& slot;
+#ifdef GIGACHAT4_HIP
+  std::unique_ptr<HipStream> stream;
+#else
   std::unique_ptr<Stream> stream;
+#endif
   Vec scores;
   explicit State(Slot& s) : slot(s) {}
   void Invalidate() noexcept override {
@@ -97,6 +104,9 @@ class Runner final : public ext::TextModelRunner {
   std::shared_ptr<const core::GgufReader> reader;
   Tokenizer vocab;
   uint32_t limit;
+#ifdef GIGACHAT4_HIP
+  std::shared_ptr<HipWeights> weights;
+#endif
 
 public:
   explicit Runner(const ext::TextRunnerOptions& o)
@@ -106,10 +116,17 @@ public:
     if (limit > 65536)
       throw std::invalid_argument(
           "GigaChat4 reference requires --context 65536 or less");
+#ifdef GIGACHAT4_HIP
+    weights = upload(*reader);
+#endif
   }
   ext::TextRunnerDescriptor Descriptor() const override {
     return {.model_id = "gigachat4-37b-a4b-q8",
+#ifdef GIGACHAT4_HIP
+            .state_abi = "gigachat4-hip-v1",
+#else
             .state_abi = "gigachat4-cpu-v1",
+#endif
             .max_context = limit,
             .capabilities = {.incremental_prefill = true,
                              .final_token_advance_required = false,
@@ -178,7 +195,11 @@ public:
       throw std::invalid_argument("Invalid prefill");
     if (!offset) {
       state.Invalidate();
+#ifdef GIGACHAT4_HIP
+      state.stream = std::make_unique<HipStream>(weights, limit);
+#else
       state.stream = std::make_unique<Stream>(*reader);
+#endif
     }
     if (offset != state.slot.position || !state.stream)
       throw std::logic_error("Wrong prefill frontier");

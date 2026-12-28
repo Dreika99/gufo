@@ -18,5 +18,5 @@
     }
   ],
   "options": [],
-  "targets": {"gufo_gigachat4": {"requires": []}}
+  "targets": {"gufo_gigachat4": {"requires": []}, "gufo_gigachat4_hip": {"requires": ["hip"]}}
 }
