@@ -47,16 +47,15 @@ def check():
         raise RuntimeError(capital)
     if chat(question, stream=True) != answer:
         raise RuntimeError("stream or state reset mismatch")
-    for args in [dict(tools=[dict(type="function", function=dict(
-            name="clock", description="Time", parameters={"type": "object"}))]), {}]:
-        try:
-            chat("Который час?" if args else " слово" * 2100, **args)
-        except urllib.error.HTTPError as error:
-            print(error.code, error.read()[:180])
-            if error.code not in (400, 413, 422):
-                raise
-        else:
-            raise RuntimeError("unsupported request accepted")
+    try:
+        chat(" слово" * 66000)
+    except urllib.error.HTTPError as error:
+        body = json.load(error)
+        if error.code != 400 or body["error"]["code"] != "context_length_exceeded":
+            raise
+        print("rejected oversized input")
+    else:
+        raise RuntimeError("oversized request accepted")
     if chat(question) != answer:
         raise RuntimeError("state after rejection")
 

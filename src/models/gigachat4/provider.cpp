@@ -5,6 +5,7 @@
 #include <gufo/ext/text.hpp>
 
 #include "forward.hpp"
+#include "gcml.hpp"
 #include "tokenizer.hpp"
 #include "validate.hpp"
 
@@ -26,7 +27,7 @@ struct Cold final : cache::Adapter {
         .id = {1},
         .layout_version = 1,
         .kind = cache::ComponentKind::kPrivateState,
-        .state_bytes = 100ull << 20};
+        .state_bytes = 1600ull << 20};
     return {&desc, 1};
   }
   cache::Identity CompatibilityIdentity() const override {
@@ -101,10 +102,10 @@ public:
   explicit Runner(const ext::TextRunnerOptions& o)
       : reader(o.reader),
         vocab(*reader),
-        limit(o.max_context ? o.max_context : 2048) {
-    if (limit > 2048)
+        limit(o.max_context ? o.max_context : 65536) {
+    if (limit > 65536)
       throw std::invalid_argument(
-          "GigaChat4 reference requires --context 2048 or less");
+          "GigaChat4 reference requires --context 65536 or less");
   }
   ext::TextRunnerDescriptor Descriptor() const override {
     return {.model_id = "gigachat4-37b-a4b-q8",
@@ -119,7 +120,7 @@ public:
   }
   ext::TextRunnerResourceClaim ResourceClaim() const override {
     return {.resident_weights_bytes = reader->GetSize(),
-            .per_request_state_bytes = 100ull << 20,
+            .per_request_state_bytes = 1600ull << 20,
             .temporary_scratch_bytes = 8ull << 20,
             .retained_snapshot_capacity_bytes = 0,
             .retained_snapshot_ceiling_bytes = 0};
@@ -133,41 +134,18 @@ public:
     vocab.append(text, t);
     return t;
   }
-  std::string UnsupportedReason(
-      const ext::ChatRequest& req,
-      const sampling::SamplingConfig&) const override {
-    if (!req.tools.empty())
-      return "GigaChat4 reference does not support tools";
-    return {};
+  std::string ToolDialectId() const override { return "gigachat4-gcml"; }
+  std::shared_ptr<const sampling::ConstraintVocabulary>
+  BuildConstraintVocabulary() const override {
+    return std::make_shared<const sampling::ConstraintVocabulary>(
+        VocabularySize(), [this](uint32_t id) {
+          return sampling::ConstraintVocabulary::Piece{vocab.piece(id),
+                                                       id == 2 || id == 128001};
+        });
   }
   std::optional<Tokens> RenderAndTokenize(
       const ext::ChatRequest& req) const override {
-    if (!req.tools.empty() || req.messages.empty())
-      return std::nullopt;
-    Tokens t{1};
-    for (auto& m : req.messages) {
-      if (!m.images.empty() || !m.tool_calls.empty())
-        return std::nullopt;
-      switch (m.role) {
-        case ext::ChatRole::kUser:
-          vocab.append("user", t);
-          break;
-        case ext::ChatRole::kAssistant:
-          vocab.append("assistant", t);
-          break;
-        case ext::ChatRole::kSystem:
-          vocab.append("system", t);
-          break;
-        default:
-          return std::nullopt;
-      }
-      t.push_back(128000);
-      vocab.append(m.content, t);
-      t.push_back(128001);
-    }
-    vocab.append("assistant", t);
-    t.insert(t.end(), {128000, 128014, 128015, 127825});
-    return t;
+    return render(vocab, req);
   }
   std::string Decode(std::span<const uint32_t> tokens) const override {
     std::string s;
@@ -245,7 +223,9 @@ std::shared_ptr<ext::TextModelRunner> Create(const ext::TextRunnerOptions& o,
 }
 }  // namespace
 }  // namespace gufo::models::gigachat4
-void gigachat4_register(gufo::ext::Registry&) {}
+void gigachat4_register(gufo::ext::Registry&) {
+  gufo::ext::RegisterToolDialect(gufo::models::gigachat4::dialect());
+}
 void gigachat4_provider_register(gufo::ext::Registry& r) {
   r.AddProvider(gufo::ext::generated::extension_gigachat4::
                     kProvider_gigachat4_37b_a4b_q8);

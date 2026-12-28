@@ -23,13 +23,12 @@ inline void add(Vec& a, View b, float scale = 1) {
     a[i] += scale * b[i];
 }
 
-// A single, unbatched reference stream. DSA selects the entire causal
-// prefix through position 2047. Never silently use dense attention after it.
+// One unbatched reference stream with per-layer recurrent and MLA state.
 class Stream {
   const core::GgufReader& reader;
   struct Layer {
     Vec conv, state;
-    std::vector<Vec> cache;
+    std::vector<Vec> cache, keys;
   };
   std::array<Layer, 32> layers;
   int pos = 0;
@@ -173,21 +172,59 @@ class Stream {
     }
     return project("ssm_out", y, 2560);
   }
-  void rotate(float* p) const {
+  void rotate(float* p, bool interleaved = true) const {
     for (int i = 0; i < 32; i++) {
       float freq = std::pow(100000.f, -i / 32.f);
       float ramp = std::clamp((i - 14.f) / 10.f, 0.f, 1.f);
       float theta = pos * freq * (1 - ramp + ramp / 32);
       float c = std::cos(theta), s = std::sin(theta);
-      float a = p[2 * i], b = p[2 * i + 1];
-      p[2 * i] = c * a - s * b;
-      p[2 * i + 1] = s * a + c * b;
+      int left = interleaved ? 2 * i : i,
+          right = interleaved ? 2 * i + 1 : i + 32;
+      float a = p[left], b = p[right];
+      p[left] = c * a - s * b;
+      p[right] = s * a + c * b;
     }
+  }
+  std::vector<int> select(Layer& l, View x, View qa) {
+    auto k = project("indexer.attn_k", x, 128);
+    auto norm_w = floats("indexer.k_norm.weight", {128});
+    float scale = 1 / std::sqrt(dot(k, k) / 128 + 1e-6f);
+    for (int j = 0; j < 128; j++)
+      k[j] *= norm_w[j] * scale;
+    // Unlike MLA, the indexer rotates the two halves of its first 64 channels.
+    rotate(k.data(), false);
+    l.keys.push_back(std::move(k));
+    std::vector<int> rows(pos + 1);
+    std::iota(rows.begin(), rows.end(), 0);
+    if (rows.size() <= 2048)
+      return rows;
+    auto q = project("indexer.attn_q_b", qa, 8192);
+    auto weights = project("indexer.proj", x, 64);
+    for (int h = 0; h < 64; h++)
+      rotate(q.data() + 128 * h, false);
+    Vec scores(pos + 1);
+// The global positive factors 1/sqrt(64) and 1/sqrt(128) do not affect rank.
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i <= pos; i++) {
+      float score = 0;
+      for (int h = 0; h < 64; h++)
+        score += weights[h] *
+                 std::max(0.f, dot(View(q).subspan(h * 128, 128), l.keys[i]));
+      scores[i] = score;
+    }
+    std::nth_element(
+        rows.begin(), rows.begin() + 2048, rows.end(), [&](int a, int b) {
+          return scores[a] == scores[b] ? a < b : scores[a] > scores[b];
+        });
+    rows.resize(2048);
+    std::sort(rows.begin(), rows.end());
+    return rows;
   }
   Vec attention(Layer& l, View x) {
     auto qa = norm("attn_q_a_norm", project("attn_q_a", x, 1536));
     for (auto& a : qa)
       a *= std::sqrt(2560.f / 1536);
+    auto rows = select(l, x, qa);
     auto q = project("attn_q_b", qa, 6144);
     auto kv = project("attn_kv_a_mqa", x, 576);
     auto latent = norm("attn_kv_a_norm", View(kv).first(512));
@@ -202,18 +239,19 @@ class Stream {
       rotate(head + 128);
       auto query = project("attn_k_b", {head, 128}, 512, h, 32);
       query.insert(query.end(), head + 128, head + 192);
-      Vec scores(pos + 1);
+      Vec scores(rows.size());
       float mscale = 1 + 0.1f * std::log(32.f);
-      for (int i = 0; i <= pos; i++)
-        scores[i] = dot(query, l.cache[i]) * mscale * mscale / std::sqrt(192.f);
+      for (size_t i = 0; i < rows.size(); i++)
+        scores[i] =
+            dot(query, l.cache[rows[i]]) * mscale * mscale / std::sqrt(192.f);
       float peak = *std::max_element(scores.begin(), scores.end()), total = 0;
       for (auto& s : scores) {
         s = std::exp(s - peak);
         total += s;
       }
       Vec ctx(512);
-      for (int i = 0; i <= pos; i++)
-        add(ctx, l.cache[i], scores[i] / total);
+      for (size_t i = 0; i < rows.size(); i++)
+        add(ctx, l.cache[rows[i]], scores[i] / total);
       auto value = project("attn_v_b", ctx, 128, h, 32);
       for (int j = 0; j < 128; j++)
         y[h * 128 + j] = value[j] * sigmoid(gate[h * 128 + j]);
@@ -230,7 +268,7 @@ public:
       throw std::invalid_argument("Expected GigaChat4-37B-A4B");
   }
   Vec step(int token, bool logits = true) {
-    if (token < 0 || token >= 128256 || pos >= 2048)
+    if (token < 0 || token >= 128256 || pos >= 65536)
       throw std::out_of_range("Token or position");
     prefix.clear();
     auto& emb =

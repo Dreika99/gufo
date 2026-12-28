@@ -75,7 +75,7 @@ public:
   }
   const std::string& piece(uint32_t id) const { return pieces.at(id); }
   void append(std::string_view s, Tokens& result) const {
-    if (s.size() > 65536)
+    if (s.size() > 1048576)
       throw std::length_error("GigaChat4 reference input too long");
     UErrorCode status = U_ZERO_ERROR;
     auto text = icu::UnicodeString::fromUTF8(

@@ -1,8 +1,8 @@
 #pragma once
 #include <gufo/ext/gguf_reader.hpp>
 namespace gufo::models::gigachat4 {
-// The optional next-token predictor and DSA index are never read by this
-// short-context runner. Only bind the mandatory autoregressive trunk.
+// The optional next-token predictor is not read by this
+// reference runner. Only bind the mandatory autoregressive trunk.
 inline bool compatible(const core::GgufReader& r) {
   using T = core::GgmlType;
   if (r.GetMetadataString("general.architecture") != "gigachat4" ||
@@ -42,7 +42,11 @@ inline bool compatible(const core::GgufReader& r) {
     if (!weight("attn_gate.weight", {2560, 4096}))
       return false;
     if (i % 4 == 3) {
-      if (!norm("attn_q_a_norm", 1536) || !norm("attn_kv_a_norm", 512) ||
+      if (!weight("indexer.attn_k.weight", {2560, 128}) ||
+          !weight("indexer.k_norm.weight", {128}, T::kF32) ||
+          !weight("indexer.attn_q_b.weight", {1536, 8192}) ||
+          !weight("indexer.proj.weight", {2560, 64}) ||
+          !norm("attn_q_a_norm", 1536) || !norm("attn_kv_a_norm", 512) ||
           !weight("attn_q_a.weight", {2560, 1536}) ||
           !weight("attn_q_b.weight", {1536, 6144}) ||
           !weight("attn_kv_a_mqa.weight", {2560, 576}) ||
