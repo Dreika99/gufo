@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "name": "gigachat4",
+  "version": "0.1.0",
+  "api_version": ">= 0.3.138",
+  "entry": "gigachat4_register",
+  "registration_target": "gufo_gigachat4",
+  "depends": [],
+  "platforms": ["linux"],
+  "providers": [
+    {
+      "id": "gigachat4-37b-a4b-q8",
+      "capability": "text_generation",
+      "keys": ["gguf:gigachat4"],
+      "model_ids": ["gigachat4-37b-a4b-q8"],
+      "target": "gufo_gigachat4",
+      "entry": "gigachat4_provider_register"
+    }
+  ],
+  "options": [],
+  "targets": {"gufo_gigachat4": {"requires": []}}
+}
